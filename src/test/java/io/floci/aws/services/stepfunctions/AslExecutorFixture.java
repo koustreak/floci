@@ -29,6 +29,7 @@ import io.vertx.mutiny.core.Vertx;
 import jakarta.enterprise.inject.Instance;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.InetAddress;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -119,12 +120,14 @@ final class AslExecutorFixture {
         private RedshiftDataJsonHandler redshiftDataHandler;
         private ServiceRegistry serviceRegistry;
         private LambdaTaskAuthorizer lambdaTaskAuthorizer;
+        private NestedTaskCredentials nestedTaskCredentials;
         private Duration expressMaxExecutionTime;
         private LongSupplier nanoTime;
         private AslExecutor.NestedWaiter nestedWaiter;
         private EmrTaskInvoker emrTaskInvoker;
         private EmrServerlessTaskInvoker emrServerlessTaskInvoker;
         private EventBridgeInvoker eventBridgeInvoker;
+        private AslExecutor.HostResolver hostResolver;
 
         private Builder() {
         }
@@ -269,6 +272,11 @@ final class AslExecutorFixture {
             return this;
         }
 
+        Builder nestedTaskCredentials(NestedTaskCredentials nestedTaskCredentials) {
+            this.nestedTaskCredentials = nestedTaskCredentials;
+            return this;
+        }
+
         Builder expressMaxExecutionTime(Duration expressMaxExecutionTime) {
             this.expressMaxExecutionTime = expressMaxExecutionTime;
             return this;
@@ -299,6 +307,11 @@ final class AslExecutorFixture {
             return this;
         }
 
+        Builder hostResolver(AslExecutor.HostResolver hostResolver) {
+            this.hostResolver = hostResolver;
+            return this;
+        }
+
         AslExecutor build() {
             return new AslExecutor(lambdaExecutor,
                     targetResolver != null ? targetResolver : new LambdaTargetResolver(functionStore, null),
@@ -307,10 +320,12 @@ final class AslExecutorFixture {
                     schedulerService, schedulerController, rdsDataService, objectMapper,
                     jsonataEvaluator != null ? jsonataEvaluator : new JsonataEvaluator(objectMapper),
                     sfnService, config, vertx, customResourceLiveness, clock, sleeper, maxWaitSeconds,
-                    redshiftDataHandler, serviceRegistry, mock(NestedTaskCredentials.class), lambdaTaskAuthorizer,
+                    redshiftDataHandler, serviceRegistry,
+                    nestedTaskCredentials != null ? nestedTaskCredentials : mock(NestedTaskCredentials.class),
+                    lambdaTaskAuthorizer,
                     expressMaxExecutionTime,
                     nanoTime, null, emrTaskInvoker, emrServerlessTaskInvoker, null, nestedWaiter,
-                    eventBridgeInvoker, null, null);
+                    eventBridgeInvoker, null, null, hostResolver != null ? hostResolver : InetAddress::getAllByName);
         }
     }
 }

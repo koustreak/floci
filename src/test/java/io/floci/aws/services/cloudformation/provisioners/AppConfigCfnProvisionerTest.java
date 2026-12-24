@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.VersionedRegionKeys;
 import io.floci.aws.services.appconfig.AppConfigService;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
@@ -234,7 +235,9 @@ class AppConfigCfnProvisionerTest {
         StackResource env = create(ENVIRONMENT, props("ApplicationId", first, "Name", "beta"));
         String oldId = env.getPhysicalId();
 
-        update(env, props("ApplicationId", second, "Name", "beta"));
+        env = ProvisionContexts.provisionUpdate(provisioner, env,
+                MAPPER.valueToTree(props("ApplicationId", second, "Name", "beta")),
+                context(oldId, applied.get(env)));
 
         String newId = env.getPhysicalId();
         assertNotEquals(oldId, newId);
@@ -257,8 +260,10 @@ class AppConfigCfnProvisionerTest {
         String oldId = profile.getPhysicalId();
         Map<String, String> before = Map.copyOf(profile.getAttributes());
 
-        update(profile, props("ApplicationId", appId, "Name", "settings", "LocationUri", "ssm-parameter://settings",
-                "Type", "AWS.Freeform"));
+        profile = ProvisionContexts.provisionUpdate(provisioner, profile,
+                MAPPER.valueToTree(props("ApplicationId", appId, "Name", "settings", "LocationUri",
+                        "ssm-parameter://settings", "Type", "AWS.Freeform")),
+                context(oldId, applied.get(profile)));
         String newId = profile.getPhysicalId();
         assertNotEquals(oldId, newId);
         assertEquals("ssm-parameter://settings", service.getConfigurationProfile(appId, newId).getLocationUri());
@@ -344,8 +349,10 @@ class AppConfigCfnProvisionerTest {
                 "DeploymentDurationInMinutes", 0, "GrowthFactor", 100));
         String oldId = strategy.getPhysicalId();
 
-        update(strategy, props("Name", "immediate", "ReplicateTo", "NONE", "DeploymentDurationInMinutes", 0,
-                "GrowthFactor", 100));
+        strategy = ProvisionContexts.provisionUpdate(provisioner, strategy,
+                MAPPER.valueToTree(props("Name", "immediate", "ReplicateTo", "NONE", "DeploymentDurationInMinutes", 0,
+                        "GrowthFactor", 100)),
+                context(oldId, applied.get(strategy)));
 
         assertNotEquals(oldId, strategy.getPhysicalId());
         assertEquals("immediate", service.getDeploymentStrategy(strategy.getPhysicalId()).getName());
@@ -422,9 +429,10 @@ class AppConfigCfnProvisionerTest {
         StackResource app = resource(APPLICATION);
         String stubId = "App-0a1b2c3d";
         app.setPhysicalId(stubId);
-        app.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "App");
+        app.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "App"));
 
-        provisioner.provision(app, MAPPER.valueToTree(props("Name", "orders")), context(stubId));
+        app = ProvisionContexts.provisionUpdate(provisioner, app,
+                MAPPER.valueToTree(props("Name", "orders")), context(stubId));
 
         String created = app.getPhysicalId();
         assertNotEquals(stubId, created);
@@ -584,7 +592,7 @@ class AppConfigCfnProvisionerTest {
                 null);
         service.startDeployment(appId, env.getPhysicalId(), Map.of("ConfigurationProfileId", profile.getPhysicalId(),
                 "ConfigurationVersion", "1", "DeploymentStrategyId", "AppConfig.AllAtOnce"));
-        String prefix = REGION + "/" + appId + "::";
+        String prefix = VersionedRegionKeys.INSTANCE.prefix(REGION) + appId + "::";
         assertEquals(1, storage.create("appconfig", "appconfig-deployments.json",
                 new TypeReference<Map<String, Deployment>>() {}).scan(key -> key.startsWith(prefix)).size());
         assertEquals(1, storage.create("appconfig", "appconfig-versions.json",
@@ -618,7 +626,7 @@ class AppConfigCfnProvisionerTest {
     void aStubIsNotDeleted() {
         StackResource stub = resource(ENVIRONMENT);
         stub.setPhysicalId("Env-0a1b2c3d");
-        stub.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Env");
+        stub.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Env"));
 
         provisioner.delete(stub, REGION);
 

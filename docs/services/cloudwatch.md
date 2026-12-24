@@ -45,8 +45,11 @@ Floci supports both CloudWatch Logs and CloudWatch Metrics.
 | `DeleteResourcePolicy` | Delete an account-level policy by `policyName`, or a scoped policy by `resourceArn` with its current `expectedRevisionId`. A superseded revision answers `OperationAbortedException`; an id Floci never issued answers `InvalidParameterException` (`Invalid ExpectedRevisionId`), as on `PutResourcePolicy` |
 | `PutDestination` | Create or update a cross-account subscription destination, with optional tags on creation |
 | `PutDestinationPolicy` | Create or update the access policy for a destination |
+| `DescribeDestinations` | List destinations in name order, filtered by name prefix and paged |
+| `DeleteDestination` | Delete a destination |
 | `PutAccountPolicy` | Create or update an account-level Logs policy |
 | `DescribeAccountPolicies` | List account-level Logs policies by type and optional name |
+| `DeleteAccountPolicy` | Delete an account-level Logs policy by name and type. `dryRun` applies only to retention policies, which Floci does not store, so `dryRun: true` answers `InvalidParameterException` |
 | `GetDataProtectionPolicy` | Return the resolved log group identifier (see note below) |
 | `StartQuery` | Start a Logs Insights query (see [Logs Insights](#logs-insights)) |
 | `GetQueryResults` | Get the status and results of a Logs Insights query |
@@ -72,6 +75,14 @@ Floci supports both CloudWatch Logs and CloudWatch Metrics.
 Set `limit` to an integer from 1 to 50 and pass the returned `nextToken` with the same region
 and name prefix to continue. The final page omits `nextToken`.
 
+`logGroupNamePattern` keeps the groups whose names contain it, case-sensitively, and each group
+then carries only `arn`, `creationTime` and `logGroupName`, as on AWS. It cannot be combined with
+`logGroupNamePrefix`: that request is an `InvalidParameterException`. Continue a page with the
+same pattern.
+
+`logGroupIdentifiers` keeps only the groups it names, by name or by ARN. An ARN of another account or Region names no local group, and an empty or malformed list is refused rather than ignored. Floci does not refuse it
+alongside the other filters; AWS documents `includeLinkedAccounts` as the only one allowed with it.
+
 `CreateLogGroup` stores `logGroupClass` as `STANDARD` (the default), `INFREQUENT_ACCESS`, or
 `DELIVERY`. `DescribeLogGroups` returns the stored class and applies an optional `logGroupClass`
 filter before pagination. Continue with the same class filter when using `nextToken`.
@@ -94,6 +105,10 @@ exclusions, JSON and space-delimited patterns. An invalid pattern is refused wit
 `InvalidParameterException`, and so is a request that names no log group by `logGroupName` or
 `logGroupIdentifier`. Use `logStreamNamePrefix` to match streams by name prefix. Supplying both
 `logStreamNamePrefix` and `logStreamNames` returns `InvalidParameterException`.
+
+`GetLogEvents` and `FilterLogEvents` accept an explicit integer `limit` from 1 to 10,000.
+A value outside that range returns `InvalidParameterException`; omitting `limit` uses the
+configured event cap per query.
 
 ### Saved query definitions
 
@@ -154,6 +169,13 @@ configuration and does not deliver the source's logs.
   source, the destination and the new delivery; `DeleteDeliverySource` on the delivery destinations the
   deliveries from the source it deletes send to, the type the reference lists for it, and on `*` for a source
   with none. The Describe actions are authorized on `*`, as the reference lists no resource for them.
+- With IAM enforcement on, `PutDeliverySource` also needs the `AllowVendedLogDeliveryForResource` action of the
+  service whose resource its `resourceArn` names, on that resource, where the Service Reference gives the service
+  one: `s3:AllowVendedLogDeliveryForResource` on a bucket, `events:AllowVendedLogDeliveryForResource` on an event bus,
+  and so on. The CloudWatch Logs user guide says "some services require explicit authorization that customers are
+  allowed to send logs from their resources", and the Amazon S3 user guide "Access Denied on `PutDeliverySource` –
+  The caller needs the `logs:PutDeliverySource` and `s3:AllowVendedLogDeliveryForResource` permission". A resource of
+  a service Floci does not serve is not checked, nor are the action's condition keys (`s3:logType` and its siblings).
 
 Not modelled: delivery destination policies (`PutDeliveryDestinationPolicy` and its siblings), and
 record field defaults for sources other than an EventBridge event bus.
@@ -175,6 +197,16 @@ For Kinesis destinations, `distribution` controls the partition key: `ByLogStrea
 name, while `Random` assigns a randomized UUID partition key. Cross-account Logs destinations
 (`PutDestination`), IAM role permission checks, and the `CONTROL_MESSAGE` ping on filter creation
 are deferred.
+
+Floci does not deliver to an OTLP endpoint (`otlpDestination`, or `OtlpDestination` in a subscription filter policy),
+but with IAM enforcement on it checks the caller for the secret such a request names, as AWS does: "You must have
+`secretsmanager:GetSecretValue` permission on the secret and `kms:Decrypt` permission on its key". Both
+`PutSubscriptionFilter` and `PutAccountPolicy` need the read on the secret and, for a secret under a customer managed
+key, the decrypt on that key, made through Secrets Manager: `kms:ViaService` is `secretsmanager.<region>.amazonaws.com`
+and `kms:EncryptionContext:SecretARN` the secret's ARN. A key that is disabled, deleted or pending deletion is refused.
+The key is the one the secret's current value was written under, whatever an alias naming it points at since. The
+secret's version, which Secrets Manager also sends, is not in the context, and whether
+CloudWatch Logs itself may read the secret is not checked.
 
 ### Metric filters {#metric-filters}
 
@@ -459,7 +491,13 @@ without increasing the rejected datapoint count.
 Stored batches expire 14 days after ingestion and are removed on a later ingestion in the same account
 and region. Cleanup runs at most once per minute for each account and region.
 With IAM enforcement enabled, requests require AWS credentials and the `cloudwatch:PutMetricData`
-permission. Bearer-token authentication for this endpoint is not implemented.
+permission on the account's dataset in the request's Region,
+`arn:aws:cloudwatch:<region>:<account>:dataset/default`: the CloudWatch user guide logs a request sent
+to this endpoint as a `PutMetricData` event on that dataset ("CloudWatch data events in CloudTrail"),
+and says the default dataset is the only supported one. A policy granting `dataset/*`, as a scraper's
+service-linked role has, allows it. The classic `PutMetricData` of the Query API, which the guide logs
+on a metric rather than a dataset, is still checked on `*`. Bearer-token authentication for this
+endpoint is not implemented.
 
 CloudWatch Query operations accept form-encoded POST requests and root GET requests with
 URL query parameters. GET uses the existing handlers, signature validation and IAM policy checks. A `monitoring`
@@ -499,6 +537,13 @@ decompressed body is limited to 5 MiB: a larger one returns HTTP 413
 `InvalidRequestException`, and an empty body reads as no input. Other JSON operations do not
 decompress their body.
 
+`PutMetricData` checks the request before any datum, in this order. Each `EntityMetricData` entry
+needs a non-empty `MetricData`. `EntityMetricData` with entries needs `StrictEntityValidation`. The
+request needs at least one datum. Then a non-empty `Namespace` is required. In a Query request, a
+`MetricData` or `EntityMetricData` index missing below the highest one is an empty member, so the
+request fails there. Before all of these, such an index of 0, one above 214748369, or one that skips
+more than 10 members fails the request with `MalformedInput`.
+
 JSON and Query metric publication require finite numeric values in the inclusive range -2^360
 through 2^360. They reject incomplete `StatisticValues` sets and datums combining `Value` with
 `StatisticValues` before storing any part of the batch. Missing statistics return `MissingParameter`;
@@ -520,7 +565,7 @@ five operations on the same metrics and alarms, with these request members: `Put
 (`Namespace`, `MetricName`, `Dimensions`, `NextToken`), `DescribeAlarms` (`AlarmNames`,
 `AlarmNamePrefix`, `MaxRecords`, `NextToken`), `GetMetricStatistics` (`Namespace`, `MetricName`,
 `Dimensions`, `StartTime`, `EndTime`, `Period`, `Statistics`, `Unit`) and `DeleteAlarms`
-(`AlarmNames`). Every result comes back at once, so `MaxRecords` and `NextToken` change nothing.
+(`AlarmNames`). `ListMetrics` and `DescribeAlarms` page as they do through the SDK prefix.
 Console metric publication accepts a nonempty array of metric objects with either a finite
 numeric `Value` or a complete numeric `StatisticValues` object (`SampleCount`, `Sum`, `Minimum`,
 `Maximum`, with positive sample count), with string dimension names and values. Timestamps may
@@ -551,6 +596,7 @@ returns HTTP 404.
 | `PutMetricAlarm` | Create a metric alarm |
 | `PutCompositeAlarm` | Create or update a composite alarm rule |
 | `DescribeAlarms` | List alarms |
+| `DescribeAlarmsForMetric` | List the standard alarms on one metric, optionally narrowed by statistic, period or unit |
 | `DeleteAlarms` | Delete alarms |
 | `DisableAlarmActions` | Disable actions for named metric and composite alarms |
 | `EnableAlarmActions` | Re-enable actions for named metric and composite alarms |
@@ -585,6 +631,8 @@ delivers metrics to the Firehose delivery stream a metric stream names.
 SQS publishes its queue metrics under `AWS/SQS` once a minute; see
 [SQS CloudWatch Metrics](sqs.md#cloudwatch-metrics). EMR publishes its cluster metrics under
 `AWS/ElasticMapReduce` every five minutes; see [EMR CloudWatch metrics](emr.md#cloudwatch-metrics).
+MWAA publishes its environments' metrics under `AmazonMWAA` and `AWS/MWAA` once a minute; see
+[MWAA CloudWatch metrics](mwaa.md#cloudwatch-metrics).
 
 Composite alarms support boolean rules over alarm states. Request `AlarmTypes` containing
 `CompositeAlarm` when describing them; the default describes metric alarms. Composite
@@ -598,7 +646,7 @@ whole: about 500 bytes of JSON each in `cwmetrics.json`. Services that publish t
 fill it without a `PutMetricData` call: an active SQS queue adds 8 to 11 datapoints a minute.
 
 Floci therefore keeps at most 100,000 datapoints per account in each namespace it publishes
-itself, `AWS/SQS`, `AWS/Redshift` and `AWS/ElasticMapReduce`
+itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA` and `AWS/MWAA`
 (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
 datapoints there, by datapoint timestamp and whichever metrics they belong to, until nine tenths
@@ -625,7 +673,9 @@ operations.
 | `GetLabels` | `/api/v1/label/<label_name>/values` | GET | `cloudwatch:ListMetrics` |
 
 Requests are signed with Signature Version 4 under the `monitoring` service name and read the metrics
-of the account and Region in their credential scope. With IAM enforcement on, an unsigned request
+of the account and Region in their credential scope. Each action is checked on that account's dataset in
+that Region, `arn:aws:cloudwatch:<region>:<account>:dataset/default`, which the CloudWatch user guide logs
+PromQL requests on. With IAM enforcement on, an unsigned request
 returns HTTP 403 `MissingAuthenticationTokenException`, as on the OTLP endpoint. The parameters
 (`query`, `time`, `match[]`, `start`, `end`, `step` and `limit`) go in the URL query string of a GET or as
 form fields in the body of a POST; where a POST gives one in both, its body's comes first, as Prometheus reads them. As
@@ -873,6 +923,13 @@ Alarms stored before Floci recorded it report their last state update.
 `SetAlarmState` enforces the modeled maximum lengths of 1023 characters for
 `StateReason` and 4000 characters for `StateReasonData` before changing alarm state.
 Length checks count Unicode code points and preserve empty and whitespace values.
+
+A state set by `SetAlarmState` is held against the alarm evaluator until the alarm's next
+evaluation: 10 seconds for an alarm with a 10, 20 or 30 second period, 60 seconds for a longer
+period, and the `EvaluationInterval` for a PromQL alarm. The first evaluation after the hold
+returns the alarm to its evaluated state. `PutMetricAlarm` ends the hold. When `SetAlarmState` changes an alarm to `ALARM` and
+its actions are enabled, the alarm's action targets (such as scaling policies) are invoked
+once, as on AWS; setting the state it already has invokes nothing.
 
 ### PromQL alarms {#promql-alarms}
 
@@ -1145,7 +1202,7 @@ Updating an alarm replaces its metric definition, so changing between `Metrics` 
 metric does not retain the previous definition.
 
 This is management-plane support: the alarm evaluator currently evaluates only single-metric
-alarms and [PromQL alarms](#promql-alarms), not metric-math expressions. `SetAlarmState` remains available for manual transitions.
+alarms and [PromQL alarms](#promql-alarms), not metric-math expressions. `SetAlarmState` remains available for manual transitions and holds its state for up to 60 seconds, as described above.
 
 ### DescribeAlarms filters {#describealarms-filters}
 
@@ -1160,7 +1217,12 @@ lists the composite alarms whose rules name an alarm, with only their name and A
 the alarm it names. Either one with any other member except `MaxRecords` and `NextToken` is refused
 with `ValidationError`, as is a `StateValue` outside `OK`, `ALARM` and `INSUFFICIENT_DATA`, an
 empty or over-long `ActionPrefix`, and an empty or over-long alarm name in either member.
-`MaxRecords` and `NextToken` are accepted, but every match comes back in one response.
+
+`DescribeAlarms` pages its matches, metric and composite alarms together in name order: `MaxRecords`
+from 1 to 100 sets the page size, 50 when it is left out (the API reference gives no default), and
+`NextToken` continues a listing with the same filters. As in AWS, `DescribeAlarms` never refuses a
+`NextToken`: one Floci never issued lists the first page, as if none had been sent, and so does a
+token from a listing with other filters.
 
 ### Alarm history {#alarm-history}
 

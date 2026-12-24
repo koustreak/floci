@@ -15,7 +15,8 @@ import java.util.Map;
  * <p>The overrides, and who relies on them:
  * <ul>
  *   <li>{@code floci.services.iam.enforcement-enabled=true} evaluates every request against the
- *   caller's IAM policies. Every class here asserts a decision it makes, except
+ *   caller's IAM policies. Every class here asserts a decision it makes
+ *   ({@code AccessKeyLastUsedIntegrationTest}, that a call it refuses is still a use of the key), except
  *   {@code EnforcementFixturesIntegrationTest} and {@code StsPresignedIdentityIntegrationTest},
  *   which pass with it off.</li>
  *   <li>{@code floci.services.organizations.scp-enforcement-enabled=true} caps a member account's
@@ -38,6 +39,10 @@ import java.util.Map;
  *   boundary for the delegation partner account {@code 000000000001}.
  *   {@code DelegationRoleBoundaryEnforcementIntegrationTest} relies on it, to see the condition key a
  *   delegated role write publishes.</li>
+ *   <li>{@code floci.services.kms.attestation} trusts the root certificate {@link NitroAttestation} signs
+ *   attestation documents under, and maps one value of PCR8 to Amazon ECS.
+ *   {@code KmsAttestationEnforcementIntegrationTest} relies on it, to see the condition keys such a document
+ *   gives. No other class here sends one.</li>
  * </ul>
  *
  * <p>SCP enforcement is inert for every other class. An SCP only applies to a member account of an
@@ -68,6 +73,10 @@ public class IamEnforcementProfile implements QuarkusTestProfile {
         overrides.put("floci.services.docdb.mock", "true");
         overrides.put("floci.services.iam.partner-permission-boundaries-path",
                 "src/test/resources/partner-permission-boundaries.json");
+        overrides.put("floci.services.kms.attestation.trusted-root-certificates-path",
+                NitroAttestation.create().save());
+        overrides.put("floci.services.kms.attestation.pcr8-service-names.\"" + "08".repeat(48) + "\"",
+                "ecs.amazonaws.com");
         return overrides;
     }
 

@@ -111,18 +111,7 @@ public class RegionResolver {
      * pseudo-region is the one exception, see {@link #withoutPseudoRegion}.
      */
     public String resolveRegionFromAuth(String authorizationHeader) {
-        if (authorizationHeader == null || authorizationHeader.isEmpty()) {
-            return defaultRegion;
-        }
-        if (!SigV4CredentialScope.hasCredential(authorizationHeader)) {
-            return defaultRegion;
-        }
-        String region = SigV4CredentialScope.segment(authorizationHeader, SigV4CredentialScope.Segment.THIRD);
-        if (region != null) {
-            return withoutPseudoRegion(region);
-        }
-        Matcher matcher = CREDENTIAL_REGION_PATTERN.matcher(authorizationHeader);
-        return matcher.find() ? withoutPseudoRegion(matcher.group(1)) : defaultRegion;
+        return regionOrDefault(credentialScopeRegion(authorizationHeader), defaultRegion);
     }
 
     /**
@@ -204,6 +193,10 @@ public class RegionResolver {
      * default region.
      */
     public String resolveRegionFromAuthOrNull(String authorizationHeader) {
+        return credentialScopeRegion(authorizationHeader);
+    }
+
+    private static String credentialScopeRegion(String authorizationHeader) {
         if (authorizationHeader == null || authorizationHeader.isEmpty()) {
             return null;
         }
@@ -289,6 +282,14 @@ public class RegionResolver {
         return AwsPartitions.forRegion(region).map(AwsPartition::id).orElse(defaultPartition);
     }
 
+    /**
+     * Whether the ARN's partition is the one {@link #partitionForRegion} places its Region in, which is the
+     * partition {@link #buildArn} mints with: a Region no partition holds belongs to the deployment's own.
+     */
+    public boolean inRegionPartition(AwsArnUtils.Arn arn) {
+        return arn.partition().equals(partitionForRegion(arn.region()));
+    }
+
     private RequestContext requestContext() {
         return requestContextProxy.get();
     }
@@ -312,16 +313,22 @@ public class RegionResolver {
     }
 
     /**
+     * The Region the global services of the current request's partition live in ({@code us-east-1}
+     * in {@code aws}, {@code cn-northwest-1} in {@code aws-cn}), or of the deployment's partition
+     * outside a request.
+     */
+    public String getGlobalRegion() {
+        return AwsPartitions.byId(getPartition()).implicitGlobalRegion();
+    }
+
+    /**
      * Returns the region for the current request when called from a request context,
      * or the configured default region otherwise (async workers, startup, tests).
      */
     public String getRegion() {
         if (requestContextInstance != null) {
             try {
-                String region = requestContext().getRegion();
-                if (region != null) {
-                    return region;
-                }
+                return regionOrDefault(requestContext().getRegion(), defaultRegion);
             } catch (ContextNotActiveException ignored) {
                 // outside request scope — fall through to default
             }
@@ -329,12 +336,17 @@ public class RegionResolver {
         return defaultRegion;
     }
 
+    /** The supplied Region, including blank or custom labels, or the fallback only when it is null. */
+    public static String regionOrDefault(String region, String defaultRegion) {
+        return region == null ? defaultRegion : region;
+    }
+
     /**
      * The Region {@code arn} names: the default Region for a record stored without an ARN, or with one that names
      * none, as records stored before their service kept them per Region are.
      */
     public String regionOf(String arn) {
-        return AwsArnUtils.regionOrDefault(arn, getDefaultRegion());
+        return AwsArnUtils.regionIfArn(arn).orElseGet(this::getDefaultRegion);
     }
 
     /** Whether a resource whose ARN is {@code arn} is of the request's Region, as {@link #regionOf} reads it. */

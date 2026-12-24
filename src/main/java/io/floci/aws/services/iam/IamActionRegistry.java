@@ -314,6 +314,26 @@ public class IamActionRegistry {
                 || routes.takesRoute(credentialScope, method, sentPath(uriInfo), uriInfo.getQueryParameters());
     }
 
+    /**
+     * Whether a route of the credential scope, of any method, takes the path and query of a REST request, matched as
+     * {@link #routeModelOperation} matches the request's own. False for a scope whose routes are not vendored.
+     */
+    public boolean takesPath(String credentialScope, ContainerRequestContext ctx) {
+        return restRoutes.takesPath(credentialScope, withoutInternalPrefix(ctx, routedPath(ctx)),
+                ctx.getUriInfo().getQueryParameters(), movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx));
+    }
+
+    /**
+     * Whether a route of the credential scope gives a REST request's method on its path: the request's own
+     * ({@link #routeModelOperation}), or one that needs a query or a header the request does not carry, as S3's
+     * {@code POST} on {@code /{Bucket}} does, where a browser's form is posted too.
+     */
+    public boolean givesMethod(String credentialScope, ContainerRequestContext ctx) {
+        return routeModelOperation(credentialScope, ctx).isPresent()
+                || restRoutes.givesMethod(credentialScope, routedMethod(ctx),
+                        withoutInternalPrefix(ctx, routedPath(ctx)), movedUnderPrefix(ctx));
+    }
+
     /** Keep the modeled operation when AWS authorizes its route under a different action name. */
     public String operationForRoute(String credentialScope, String action, ContainerRequestContext ctx) {
         if (credentialScope == null || action == null) {
@@ -444,6 +464,18 @@ public class IamActionRegistry {
      */
     static String routedPath(ContainerRequestContext ctx) {
         return withoutTrailingSlash(rawPath(ctx));
+    }
+
+    /**
+     * The path a request was routed at, as {@link #resolveRoute} matches it: as sent, without a trailing slash and
+     * without the internal prefix a route filter moved it under; null for a context that gives no path.
+     */
+    public static String matchedPath(ContainerRequestContext ctx) {
+        if (ResteasyRequests.of(ctx) == null
+                && (ctx.getUriInfo() == null || ctx.getUriInfo().getRequestUri() == null)) {
+            return null;
+        }
+        return withoutInternalPrefix(ctx, routedPath(ctx));
     }
 
     /**

@@ -158,6 +158,7 @@ action_count_sources:
   backup:
     sources:
       - { path: services/backup/BackupController.java, mode: rest }
+      - { path: services/backup/BackupRestoreTestingController.java, mode: rest }
       - { path: services/backup/BackupTagHandler.java, mode: tag_handler }
     rename_actions:
       ListTagsForResource: ListTags
@@ -174,7 +175,7 @@ action_count_sources:
     sources:
       - { path: services/bedrockruntime/BedrockRuntimeController.java, mode: rest }
     exclude_actions:
-      - InvokeModelWithResponseStream   # answers 501
+      - InvokeModelWithResponseStream   # answers 501 except with the opt-in cli backend
   cloudcontrol: services/cloudcontrol/CloudControlJsonHandler.java
   cloudfront:
     sources:
@@ -296,6 +297,7 @@ action_count_sources:
       - { path: services/lambda/LambdaResponseStreamController.java, mode: rest }
       - { path: services/lambda/LambdaConcurrencyController.java, mode: rest }
       - { path: services/lambda/LambdaRecursionConfigController.java, mode: rest }
+      - { path: services/lambda/LambdaRuntimeManagementConfigController.java, mode: rest }
       - { path: services/lambda/LambdaProvisionedConcurrencyController.java, mode: rest }
       - { path: services/lambda/LambdaEventInvokeController.java, mode: rest }
       - { path: services/lambda/LambdaLayerController.java, mode: rest }
@@ -336,6 +338,8 @@ action_count_sources:
   managed-prometheus:
     sources:
       - { path: services/aps/ApsController.java, mode: rest }
+      - { path: services/aps/ApsScraperController.java, mode: rest }
+      - { path: services/aps/ApsAnomalyDetectorController.java, mode: rest }
       - { path: services/aps/ApsService.java, mode: tag_handler }
   msk:
     sources:

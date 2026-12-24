@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.JacksonConfig;
@@ -1786,7 +1785,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     /** CloudFront's certificates live in its partition's global region, {@code us-east-1} in {@code aws}. */
     private String certificateRegion() {
-        return AwsPartitions.byId(regionResolver.getPartition()).implicitGlobalRegion();
+        return regionResolver.getGlobalRegion();
     }
 
     /**
@@ -2493,9 +2492,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── Invalidations ─────────────────────────────────────────────────────────
 
-    public synchronized Invalidation createInvalidation(String distributionId, Invalidation inv) {
+    public synchronized Invalidation createInvalidation(String distributionId, Supplier<Invalidation> readBatch) {
         getDistribution(distributionId);
-        return appendInvalidation(invalidationStore, distributionId, inv);
+        return appendInvalidation(invalidationStore, distributionId, readBatch.get());
     }
 
     /**

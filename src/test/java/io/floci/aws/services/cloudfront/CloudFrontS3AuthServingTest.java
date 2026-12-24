@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.S3PublicAccessBlocks.configuration;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
@@ -63,6 +64,29 @@ class CloudFrontS3AuthServingTest {
                 .then().statusCode(200).body(equalTo("PRIVATE-ORIGIN"));
     }
 
+    /**
+     * An origin access control's read carries the tags of the object it reads, as any read of it does, so a grant to
+     * CloudFront limited to objects carrying a tag covers the object while it carries the tag, and not once it changes.
+     */
+    @Test
+    void anOacReadIsCheckedWithTheObjectsTags() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oac-tags-" + suffix;
+        Distribution distribution = distribution(bucket, false, originAccessControl(suffix, "always").getId(), null);
+        s3Service.putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow",
+                 "Principal":{"Service":"cloudfront.amazonaws.com"},"Action":"s3:GetObject",
+                 "Resource":"arn:aws:s3:::%s/*","Condition":{"StringEquals":{"AWS:SourceArn":"%s",
+                 "s3:ExistingObjectTag/env":"public"}}}}""".formatted(bucket, distribution.getArn()));
+
+        s3Service.putObjectTagging(bucket, "index.html", Map.of("env", "public"));
+        given().header("Host", distribution.getDomainName()).when().get("/index.html")
+                .then().statusCode(200).body(equalTo("PRIVATE-ORIGIN"));
+        s3Service.putObjectTagging(bucket, "index.html", Map.of("env", "private"));
+        given().header("Host", distribution.getDomainName()).when().get("/index.html")
+                .then().statusCode(403);
+    }
+
     @Test
     void servesPrivateS3OriginThroughOaiObjectAclGrant() {
         String suffix = Long.toString(System.nanoTime(), 36);
@@ -89,6 +113,49 @@ class CloudFrontS3AuthServingTest {
 
         given().header("Host", distribution.getDomainName()).when().get("/index.html")
                 .then().statusCode(200).body(equalTo("PRIVATE-ORIGIN"));
+    }
+
+    @Test
+    void anOaiGrantInAPublicObjectAclIsIgnoredWhileTheBucketIgnoresPublicAcls() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oai-ignored-" + suffix;
+        CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
+        Distribution distribution = distribution(
+                bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
+        s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
+                + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
+        s3Service.deletePublicAccessBlock(bucket);
+        s3Service.putObjectAcl(bucket, "index.html", null, publicCanonicalReadAcl(oai.getS3CanonicalUserId()),
+                null, null, null, null, null, null);
+
+        s3Service.putPublicAccessBlock(bucket, configuration(false, true, false, false));
+        given().header("Host", distribution.getDomainName()).when().get("/index.html")
+                .then().statusCode(403);
+
+        s3Service.putPublicAccessBlock(bucket, configuration(false, false, false, false));
+        given().header("Host", distribution.getDomainName()).when().get("/index.html")
+                .then().statusCode(200).body(equalTo("PRIVATE-ORIGIN"));
+    }
+
+    @Test
+    void anOaiMissingObjectIsAccessDeniedWhileTheBucketIgnoresItsPublicBucketAcl() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oai-ignored-list-" + suffix;
+        CloudFrontOriginAccessIdentity oai = originAccessIdentity(suffix);
+        Distribution distribution = distribution(
+                bucket, false, null, "origin-access-identity/cloudfront/" + oai.getId());
+        s3Service.putBucketPolicy(bucket, oaiPolicy(bucket, oai.getId(), null));
+        s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
+                + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
+        s3Service.deletePublicAccessBlock(bucket);
+        s3Service.putBucketAcl(bucket, publicCanonicalReadAcl(oai.getS3CanonicalUserId()),
+                null, null, null, null, null, null);
+
+        s3Service.putPublicAccessBlock(bucket, configuration(false, true, false, false));
+        assertAccessDenied(distribution, "/missing.html");
+
+        s3Service.putPublicAccessBlock(bucket, configuration(false, false, false, false));
+        assertNoSuchKey(distribution, "/missing.html");
     }
 
     @Test
@@ -126,6 +193,27 @@ class CloudFrontS3AuthServingTest {
                 .get("/index.html")
         .then()
                 .statusCode(403);
+    }
+
+    /**
+     * A viewer signature whose credential names no key S3 can read is refused as malformed, never read as anonymous,
+     * which a public bucket would serve.
+     */
+    @Test
+    void oacNoOverrideRefusesAViewerCredentialItCannotRead() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cf-oac-viewer-unreadable-" + suffix;
+        Distribution distribution =
+                distribution(bucket, true, originAccessControl(suffix, "no-override").getId(), null);
+
+        given()
+                .header("Host", distribution.getDomainName())
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=not-a-credential, "
+                        + "SignedHeaders=host;x-amz-date, Signature=abc123")
+        .when()
+                .get("/index.html")
+        .then()
+                .statusCode(400);
     }
 
     @Test
@@ -258,7 +346,7 @@ class CloudFrontS3AuthServingTest {
         return distribution;
     }
 
-    private OriginAccessControl originAccessControl(String suffix, String signingBehavior) {
+    OriginAccessControl originAccessControl(String suffix, String signingBehavior) {
         OriginAccessControl oac = new OriginAccessControl();
         oac.setName("oac-" + signingBehavior + "-" + suffix);
         oac.setSigningBehavior(signingBehavior);
@@ -274,7 +362,7 @@ class CloudFrontS3AuthServingTest {
         return cloudFrontService.createCloudFrontOriginAccessIdentity(oai);
     }
 
-    private Distribution distribution(
+    Distribution distribution(
             String bucket, boolean publicRead, String oacId, String originAccessIdentity) {
         s3Service.createBucket(bucket, "us-east-1");
         String body = publicRead ? "PUBLIC-ORIGIN" : "PRIVATE-ORIGIN";
@@ -401,7 +489,22 @@ class CloudFrontS3AuthServingTest {
                 """.formatted(canonicalUserId);
     }
 
-    private static String viewerAuthorization(String accessKeyId) {
+    /**
+     * {@link #canonicalReadAcl}, with READ_ACP granted to the AuthenticatedUsers group as well, which makes the ACL
+     * public without letting that group read or list anything.
+     */
+    private static String publicCanonicalReadAcl(String canonicalUserId) {
+        return canonicalReadAcl(canonicalUserId).replace("</AccessControlList>", """
+                <Grant>
+                  <Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group">
+                    <URI>http://acs.amazonaws.com/groups/global/AuthenticatedUsers</URI>
+                  </Grantee>
+                  <Permission>READ_ACP</Permission>
+                </Grant>
+                </AccessControlList>""");
+    }
+
+    static String viewerAuthorization(String accessKeyId) {
         return "AWS4-HMAC-SHA256 Credential=" + accessKeyId
                 + "/20260730/us-east-1/s3/aws4_request, "
                 + "SignedHeaders=host;x-amz-date, Signature=abc123";

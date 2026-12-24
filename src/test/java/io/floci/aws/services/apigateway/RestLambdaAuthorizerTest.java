@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.services.apigatewayv2.AuthorizerPolicyFixtures;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import org.junit.jupiter.api.BeforeEach;
@@ -87,7 +88,8 @@ class RestLambdaAuthorizerTest {
         }
         RestLambdaAuthorizer.Result result = authorizer.parse(payload);
         assertEquals(expectedStatus == 200,
-                authorizer.permits(result, arn, AuthorizerPolicyEvaluator.requestConditions("127.0.0.1", false)));
+                authorizer.permits(result, arn, AuthorizerPolicyEvaluator.requestConditions(
+                        new RequestConnection("127.0.0.1", false, Map.of()))));
     }
 
     @Test
@@ -134,7 +136,7 @@ class RestLambdaAuthorizerTest {
 
     private static RestLambdaAuthorizer.CacheKey key(String account, String region, String api, String stage,
                                                      String deployment, String token, int ttl) {
-        return new RestLambdaAuthorizer.CacheKey(new RestLambdaAuthorizer.Scope(account, region, api, stage),
+        return new RestLambdaAuthorizer.CacheKey(new StageScope(account, region, api, stage),
                 deployment, "authorizer", "uri", "TOKEN", "method.request.header.Authorization", ttl, List.of(token));
     }
 }
